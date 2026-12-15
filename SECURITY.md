@@ -11,7 +11,8 @@ believe it has. We aim to acknowledge reports within 72 hours.
 
 Nanite Swarm is an admission/composition library. It decides whether a
 proposed set of micro-agents is lawful under a signed mandate and whether
-receipts prove what happened. It does **not** execute agents, sandbox
+receipts are structurally consistent. It does **not** prove that the
+claimed work or independent verification occurred. It does **not** execute agents, sandbox
 tools, issue real credentials, or move money; callers must enforce the
 composed swarm's authority at their own tool boundary.
 
@@ -28,8 +29,13 @@ Out of scope:
 - Revocation distribution: `revoked` is a signed field, but checking a
   live revocation list is the caller's responsibility.
 - Multi-process replay protection: the bundled `ReplayCache` is
-  in-memory. Distributed deployments must back it with shared storage
-  where `consume` is an atomic check-and-set.
+  in-memory and synchronizes threads only when they use the same instance.
+  Distributed deployments must provide a shared atomic `consume`.
+- Runtime budget and expiry enforcement, trustworthy time, delegation
+  attenuation, and independent verification of evidence and costs.
+- Unsigned receipt chains can be replaced and rehashed. Even signed
+  chains do not bind the full mandate or task, or authenticate a verifier
+  separately from the holder of the receipt signing key.
 - Side channels beyond constant-time signature/hash comparison.
 
 ## Supported versions
