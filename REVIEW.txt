@@ -95,8 +95,10 @@ delegation attenuation, credential disposal, independent verification, or
 receipt persistence across crashes. Negative integration tests require
 those currently absent components.
 
-[UNKNOWN] The four-version GitHub Actions matrix has been added but its
-hosted runs have not yet been observed.
+[RUNTIME-VERIFIED] The initial branch CI run (49486416833) ended
+action_required with zero jobs. The four-version hosted matrix is not
+yet verified. The full suite passed locally on Python 3.12 in normal and
+optimized modes.
 
 Monetization unlocks (no traction or revenue assumed)
 ----------------------------------------------------
