@@ -130,6 +130,13 @@ class Forgery(unittest.TestCase):
 
 
 class ReplayAndBinding(unittest.TestCase):
+    def test_reusable_mandate_has_no_aggregate_budget_accounting(self):
+        mandate = signed_mandate(budget_cents=50)
+        first = run_compose(mandate=mandate)
+        second = run_compose(mandate=mandate)
+        self.assertGreater(first.total_budget_cents + second.total_budget_cents,
+                           mandate.budget_cents)
+
     def test_concurrent_single_use_composition_has_one_winner(self):
         entered = threading.Event()
         second_entered = threading.Event()
@@ -414,6 +421,24 @@ class ReceiptChainAttacks(unittest.TestCase):
         chain.receipts[0].evidence["items"].append("changed")
         verified = verify_receipts(swarm, chain.receipts)
         self.assertEqual(verified[0].evidence, {"items": ["original"]})
+
+    def test_unsigned_complete_chain_can_be_replaced(self):
+        swarm = run_compose()
+        replacement = ReceiptChain(swarm)
+        replacement.append(agent_id="scout-1", status="success",
+                           evidence="replacement", verifier="challenger-1",
+                           completed_at=500)
+        self.assertEqual(verify_receipts(swarm, replacement.receipts)[0].evidence,
+                         "replacement")
+
+    def test_same_mandate_id_does_not_bind_mandate_contents(self):
+        first = run_compose(mandate=signed_mandate(scopes=["read"]))
+        second = run_compose(mandate=signed_mandate(scopes=["read", "write"]))
+        self.assertEqual(first.genesis_hash(), second.genesis_hash())
+        chain = ReceiptChain(first, key=KEY)
+        chain.append(agent_id="scout-1", status="success", evidence="ok",
+                     verifier="challenger-1", completed_at=500)
+        verify_receipts(second, chain.receipts, key=KEY, require_signatures=True)
 
     def test_tampered_evidence_fails(self):
         receipts = [r.to_dict() for r in self._chain().receipts]

@@ -1,0 +1,119 @@
+Adversarial review
+==================
+
+Findings, ordered by severity
+-----------------------------
+
+CRITICAL — [CODE-VERIFIED] Admission is not runtime enforcement.
+Scenario: a caller composes several swarms under a reusable mandate, each
+within its budget, and their combined reservations exceed that mandate's
+budget. Actual spend is not measured; tools, credentials, stop/cleanup,
+and agent execution are outside this library. A caller can also supply a
+stale clock or completion timestamp. A compromised executor can continue
+after expiry unless an external boundary stops it. Affected: compose,
+_eligible, ReceiptChain.append, verify_receipts; SECURITY.md. No runtime
+fix was applied: an atomic shared budget ledger, trusted clock and
+enforcement boundary require a separate design. Proving test:
+ReplayAndBinding.test_reusable_mandate_has_no_aggregate_budget_accounting.
+The absence of runtime enforcement is also visible in those functions.
+
+HIGH — [CODE-VERIFIED] Same-process single-use race.
+Scenario: two threads using one ReplayCache simultaneously check the same
+nonce and both admit work. Affected: ReplayCache.consume. Fixed by locking
+prune, check and insert together. Proving test:
+ReplayAndBinding.test_concurrent_single_use_composition_has_one_winner.
+The lock is per instance, not a distributed or shared-store lock.
+
+HIGH — [CODE-VERIFIED] A swarm could outlive its signed mandate.
+Scenario: a short task is admitted with a longer agent TTL, and the
+returned swarm expiry extends beyond mandate expiry. Receipt timestamps
+at expiry were also accepted. Affected: compose, _eligible,
+_validate_receipt_fields. Fixed by capping the window at mandate expiry,
+requiring TTL to outlive task completion, and treating expiry as exclusive.
+Proving tests: ExpiryEdges.test_swarm_and_receipts_cannot_outlive_mandate
+and ExpiryEdges.test_agent_must_outlive_task_completion.
+
+HIGH — [CODE-VERIFIED] Full mandate and task provenance is not bound.
+Scenario: two signed mandates with the same ID and different scopes admit
+the same roster; a signed receipt from one verifies against the other.
+Genesis binds only IDs, not signed mandate contents, task constraints,
+issuer, audience, or delegation lineage. Affected: Swarm.genesis_hash,
+compose, verify_receipts. No full fix was applied: retaining authenticated
+mandate/task provenance across handoffs changes the swarm data model and
+wire format and needs a reviewed migration. Proving test:
+ReceiptChainAttacks.test_same_mandate_id_does_not_bind_mandate_contents.
+
+HIGH — [CODE-VERIFIED] Receipt authenticity and independent verification
+are not guaranteed by default. Scenario: an attacker replaces an unsigned
+chain with a freshly hashed chain, or a holder of the shared receipt key
+asserts any verifier name and evidence. Affected: ReceiptChain.append,
+verify_receipts. No default signature or verifier protocol change was
+applied: authentication, key separation and an independent verifier
+require an external trust model. README.md and SECURITY.md now state the
+limits. Proving test:
+ReceiptChainAttacks.test_unsigned_complete_chain_can_be_replaced.
+The verifier field is compared to the manifest but not independently
+authenticated in _validate_receipt_fields.
+
+HIGH — [CODE-VERIFIED] Genesis omitted authorization-relevant manifest
+fields. Scenario: a signed receipt could be transplanted to a swarm with
+the same agent IDs, skills, verifiers and budgets but different authority,
+tools, TTL, or receipt schema. Affected: Swarm.genesis_hash. Fixed by
+binding all manifest fields. Proving test:
+ReceiptChainAttacks.test_genesis_binds_agent_authority_tools_ttl_and_receipt_schema.
+This intentionally changes genesis hashes for existing chains.
+
+MEDIUM — [CODE-VERIFIED] Receipt access exposed mutable chain history.
+Scenario: a caller changes nested evidence through a returned Receipt or
+its dictionary, leaving the stored hash inconsistent and corrupting the
+chain. Affected: Receipt.payload, ReceiptChain.append and receipts.
+Fixed by returning isolated copies. Proving test:
+ReceiptChainAttacks.test_returned_receipts_cannot_mutate_chain_history.
+
+Missing pieces and test gaps
+---------------------------
+
+[CODE-VERIFIED] There is no parent/child mandate model or attenuation
+check, live revocation lookup, issuer-to-key authorization policy, or
+shared atomic budget/replay store. Sharing a replay store through separate
+ReplayCache instances is not synchronized. Replay pruning relies on the
+caller's clock; clock rollback after pruning can permit replay. Signed
+revocation is a snapshot, not live revocation. These require integration
+controls, not a silent change to the admission API.
+
+[CODE-VERIFIED] The library has no execution sandbox, actual cost meter,
+credential lifecycle, cleanup, stop/renewal, independent evidence check,
+or receipt for every admission/denial. A receipt timestamp and verifier
+name are claims, not independently established facts. Directly constructed
+Swarm objects are not proof that compose admitted them.
+
+[CODE-VERIFIED] Existing tests cover signature tampering, scope and
+approval fences, invalid manifests, selection budgets, static expiry,
+receipt omission/reordering and sequential replay. They do not prove
+distributed atomicity, clock integrity, runtime cost or stop enforcement,
+delegation attenuation, credential disposal, independent verification, or
+receipt persistence across crashes. Negative integration tests require
+those currently absent components.
+
+[UNKNOWN] The four-version GitHub Actions matrix has been added but its
+hosted runs have not yet been observed.
+
+Monetization unlocks (no traction or revenue assumed)
+----------------------------------------------------
+
+[PROPOSED] Near term: sell integration and security review to teams
+building agent orchestration, for a reproducible admission-policy test
+suite and documented control gaps. First demonstrate representative
+policy tests, transparent limitations, and independent customer review;
+do not sell admission as runtime enforcement.
+
+[PROPOSED] Near term: offer a paid compliance integration around signed,
+externally anchored receipts for regulated automation teams. First prove
+verifier identity, mandate and task provenance, durable storage, key
+separation, and auditability under independent assessment.
+
+[PROPOSED] Speculative: managed cross-service agent authorization and
+metering for enterprises paying for enforceable spend and scope limits.
+First build and independently verify atomic distributed reservations,
+tool-boundary enforcement, trusted time, revocation, delegation
+attenuation, and recovery under failure.

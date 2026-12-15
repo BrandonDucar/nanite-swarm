@@ -4,6 +4,18 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed (breaking)
+- Swarm expiry is capped by mandate expiry, receipt completion must precede
+  expiry, and agent TTL must strictly outlive task completion.
+- Receipt genesis hashes now bind complete manifests. Existing receipt
+  chains must be retained and verified with their original implementation.
+
+### Fixed
+- Single-use replay checks are atomic across threads sharing one cache.
+- Returned receipts no longer expose mutable chain history.
+
 ## [1.0.0] - 2026-12-15
 
 First production-ready release. Adversarially hardened over two

@@ -8,7 +8,8 @@ Nanite Swarm is the admission layer for agent work: given a task, a pool
 of candidate micro-agents, and a signed mandate, it assembles the
 *minimum* lawful swarm — or refuses. There is no partial or best-effort
 mode. It does not execute agents; it decides what may run, under what
-authority and budget, and what proof is owed afterward.
+authority and budget, and what proof is owed afterward. It does not enforce runtime spending, expiry,
+delegation, or independent verification; callers must provide those controls.
 
 ## Quickstart
 
@@ -75,16 +76,20 @@ rotation. `compose()` refuses unsigned mandates by default
 **Composer** — exact minimum set cover over required skills+tools
 (fewest agents, then cheapest, then smallest ids), subject to every
 fence: authority ⊆ mandate scopes, irreversible scopes approved
-per-scope, tools ⊆ allowed tools, TTL ≥ task duration, receipt schema
+per-scope, tools ⊆ allowed tools, TTL > task duration, receipt schema
 covers proof requirements, combined budget ≤ min(task, mandate) budget,
-mandate strictly outlives the task. Search effort and pool size are
+mandate strictly outlives the task. The swarm expires at the earlier of
+the mandate expiry and its shortest agent TTL. Search effort and pool size are
 hard-capped: adversarial pools fail closed instead of hanging.
 
 **Receipts** — after execution, each agent owes one receipt.
 `ReceiptChain` hash-chains them (SHA-256) from a genesis hash binding
-task, mandate, roster, budget, and window; optional per-receipt HMAC
-signatures. `verify_receipts()` enforces completeness and detects
-tampering, omission, duplication, and reordering.
+task and mandate IDs, complete manifests, budget, and window; optional
+per-receipt HMAC signatures. `verify_receipts()` enforces completeness
+and chain consistency. An unsigned chain can be replaced and rehashed;
+use signatures with a trusted key to authenticate it. The genesis does not
+bind the full mandate or task, and a verifier name is not proof of an
+independent verification.
 
 ```python
 from nanite import ReceiptChain, verify_receipts
@@ -109,7 +114,8 @@ verify_receipts(swarm, [r.to_dict() for r in chain.receipts],
   (unhashable entries, wrong types, oversized values all report cleanly).
 - Confusable-id folding: `scout-1`, `scout_1`, and `scout1` collide.
 - Single-use nonces are unique per issuer, consumed only after a
-  successful composition, and require a replay cache.
+  successful composition, and require a replay cache. Threads must share
+  one cache instance; processes require an atomic shared implementation.
 - `loads_json_strict()` rejects duplicate keys, oversized input, deep
   nesting, and non-finite constants.
 - Constant-time signature/hash comparison; minimum 32-byte keys.
@@ -120,7 +126,7 @@ See `SECURITY.md` for the threat model and its explicit limits
 ## Development
 
 ```sh
-python3 -m unittest -v     # 74 tests
+python3 -m unittest -v
 python3 -O -m unittest -q  # optimized mode must pass too
 python3 nanite.py          # demo composition
 ```
