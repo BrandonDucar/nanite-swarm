@@ -30,6 +30,7 @@ import hmac
 import json
 import re
 import secrets
+import threading
 import unicodedata
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, MutableMapping, Optional, Sequence
@@ -637,18 +638,20 @@ class ReplayCache:
 
     def __init__(self, store: Optional[MutableMapping] = None):
         self._store: MutableMapping = {} if store is None else store
+        self._lock = threading.Lock()
 
     def consume(self, mandate: Mandate, *, now: int) -> None:
         key = (mandate.issuer, mandate.nonce)
-        # Prune expired entries so the cache cannot grow without bound.
-        for stale in [k for k, exp in list(self._store.items()) if exp <= now]:
-            del self._store[stale]
-        if key in self._store:
-            raise MandateError(
-                f"mandate {mandate.id!r} nonce already used (replay)")
-        if len(self._store) >= MAX_REPLAY_ENTRIES:
-            raise MandateError("replay cache full (fail-closed)")
-        self._store[key] = mandate.expires_at
+        with self._lock:
+            # Prune expired entries so the cache cannot grow without bound.
+            for stale in [k for k, exp in list(self._store.items()) if exp <= now]:
+                del self._store[stale]
+            if key in self._store:
+                raise MandateError(
+                    f"mandate {mandate.id!r} nonce already used (replay)")
+            if len(self._store) >= MAX_REPLAY_ENTRIES:
+                raise MandateError("replay cache full (fail-closed)")
+            self._store[key] = mandate.expires_at
 
 
 # --------------------------------------------------------------------------
@@ -784,7 +787,11 @@ class Swarm:
         payload = {
             "task_id": self.task_id, "mandate_id": self.mandate_id,
             "agents": [{"id": a.id, "skill": a.skill, "verifier": a.verifier,
-                        "budget_cents": a.budget_cents} for a in self.agents],
+                        "budget_cents": a.budget_cents,
+                        "tools": sorted(a.tools), "authority": sorted(a.authority),
+                        "ttl_seconds": a.ttl_seconds,
+                        "receipt_fields": sorted(a.receipt_fields)}
+                       for a in self.agents],
             "total_budget_cents": self.total_budget_cents,
             "composed_at": self.composed_at, "expires_at": self.expires_at,
         }
@@ -851,7 +858,7 @@ class Receipt:
     def payload(self) -> dict:
         return {
             "agent_id": self.agent_id, "task_id": self.task_id,
-            "status": self.status, "evidence": self.evidence,
+            "status": self.status, "evidence": copy.deepcopy(self.evidence),
             "verifier": self.verifier, "completed_at": self.completed_at,
             "prev_hash": self.prev_hash,
         }
@@ -894,7 +901,7 @@ def _validate_receipt_fields(receipt: Receipt, swarm: Swarm) -> None:
             f"receipt verifier {receipt.verifier!r} != manifest verifier "
             f"{agent.verifier!r}")
     if not _is_int(receipt.completed_at) or not (
-        swarm.composed_at <= receipt.completed_at <= swarm.expires_at
+        swarm.composed_at <= receipt.completed_at < swarm.expires_at
     ):
         raise ReceiptError("receipt completed_at outside swarm window")
     if receipt.evidence is None or receipt.evidence == "" or receipt.evidence == {}:
@@ -940,7 +947,7 @@ class ReceiptChain:
 
     @property
     def receipts(self) -> tuple:
-        return tuple(self._receipts)
+        return tuple(copy.deepcopy(self._receipts))
 
     @property
     def head_hash(self) -> str:
@@ -972,7 +979,7 @@ class ReceiptChain:
         _validate_receipt_fields(receipt, self.swarm)
         self._receipts.append(receipt)
         self._seen_agents.add(agent_id)
-        return receipt
+        return copy.deepcopy(receipt)
 
 
 def verify_receipts(swarm: Swarm, receipts: Iterable[Mapping[str, Any] | Receipt],
@@ -1040,8 +1047,8 @@ def _eligible(agent: Manifest, task: Task, mandate: Mandate,
             f"tools {sorted(agent.tools - task.allowed_tools)} "
             "outside task allowed_tools")
         return False
-    if agent.ttl_seconds < task.duration_seconds:
-        reasons[agent.id] = "ttl_seconds shorter than task duration"
+    if agent.ttl_seconds <= task.duration_seconds:
+        reasons[agent.id] = "ttl_seconds must outlive task duration"
         return False
     if agent.budget_cents > budget_cap:
         reasons[agent.id] = "budget_cents alone exceeds budget cap"
@@ -1199,7 +1206,7 @@ def compose(task: Task, manifests: Iterable[Mapping[str, Any] | Manifest],
     for agent in chosen:
         if not agent.authority <= mandate.scopes:
             raise CompositionError("internal: authority fence violated")
-        if agent.ttl_seconds < task.duration_seconds:
+        if agent.ttl_seconds <= task.duration_seconds:
             raise CompositionError("internal: ttl fence violated")
 
     if mandate.single_use:
@@ -1209,7 +1216,8 @@ def compose(task: Task, manifests: Iterable[Mapping[str, Any] | Manifest],
     return Swarm(
         task_id=task.id, mandate_id=mandate.id, agents=chosen,
         total_budget_cents=total,
-        expires_at=now + min(a.ttl_seconds for a in chosen),
+        expires_at=min(mandate.expires_at,
+                       now + min(a.ttl_seconds for a in chosen)),
         composed_at=now,
     )
 

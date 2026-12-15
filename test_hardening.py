@@ -2,7 +2,9 @@
 
 import copy
 import itertools
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 from nanite import (
     MAX_BUDGET_CENTS,
@@ -128,6 +130,38 @@ class Forgery(unittest.TestCase):
 
 
 class ReplayAndBinding(unittest.TestCase):
+    def test_concurrent_single_use_composition_has_one_winner(self):
+        entered = threading.Event()
+        second_entered = threading.Event()
+
+        class RacingStore(dict):
+            def __contains__(self, key):
+                result = super().__contains__(key)
+                if entered.is_set():
+                    second_entered.set()
+                else:
+                    entered.set()
+                    second_entered.wait(timeout=1)
+                return result
+
+        cache = ReplayCache(RacingStore())
+        mandate = signed_mandate(single_use=True)
+
+        def attempt():
+            try:
+                run_compose(mandate=mandate, replay_cache=cache)
+                return True
+            except MandateError:
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(attempt)
+            self.assertTrue(entered.wait(timeout=2))
+
+            second = pool.submit(attempt)
+            results = [first.result(timeout=3), second.result(timeout=3)]
+        self.assertEqual(sorted(results), [False, True])
+
     def test_single_use_requires_cache_and_blocks_replay(self):
         mandate = signed_mandate(single_use=True)
         with self.assertRaises(MandateError):
@@ -148,6 +182,19 @@ class ReplayAndBinding(unittest.TestCase):
 
 
 class ExpiryEdges(unittest.TestCase):
+    def test_swarm_and_receipts_cannot_outlive_mandate(self):
+        swarm = run_compose(mandate=signed_mandate(expires_at=2000))
+        self.assertEqual(swarm.expires_at, 2000)
+        chain = ReceiptChain(swarm)
+        with self.assertRaises(ReceiptError):
+            chain.append(agent_id="scout-1", status="success", evidence="ok",
+                         verifier="challenger-1", completed_at=2000)
+
+    def test_agent_must_outlive_task_completion(self):
+        with self.assertRaises(CompositionError):
+            run_compose([manifest(ttl=1800)])
+        run_compose([manifest(ttl=1801)])
+
     def test_mandate_must_strictly_outlive_task(self):
         # Expires exactly at completion: refused.
         with self.assertRaises(MandateError):
@@ -336,6 +383,37 @@ class ReceiptChainAttacks(unittest.TestCase):
         verified = verify_receipts(
             self.swarm, [r.to_dict() for r in chain.receipts])
         self.assertEqual(len(verified), 2)
+
+    def test_genesis_binds_agent_authority_tools_ttl_and_receipt_schema(self):
+        mandate = signed_mandate(expires_at=2000)
+        original = run_compose(mandate=mandate)
+        for change in (
+            {"authority": ("write",)},
+            {"tools": ("other-tool",)},
+            {"ttl": 4000},
+            {"receipt": {"required_fields": [
+                "agent_id", "task_id", "status", "evidence", "extra"]}},
+        ):
+            other = run_compose([manifest(**change)], mandate=mandate)
+            self.assertNotEqual(original.genesis_hash(), other.genesis_hash())
+            chain = ReceiptChain(original, key=KEY)
+            chain.append(agent_id="scout-1", status="success", evidence="ok",
+                         verifier="challenger-1", completed_at=500)
+            with self.assertRaises(ReceiptError):
+                verify_receipts(other, chain.receipts, key=KEY,
+                                require_signatures=True)
+
+    def test_returned_receipts_cannot_mutate_chain_history(self):
+        swarm = run_compose()
+        chain = ReceiptChain(swarm)
+        receipt = chain.append(agent_id="scout-1", status="success",
+                               evidence={"items": ["original"]},
+                               verifier="challenger-1", completed_at=500)
+        receipt.evidence["items"].append("changed")
+        chain.receipts[0].to_dict()["evidence"]["items"].append("changed")
+        chain.receipts[0].evidence["items"].append("changed")
+        verified = verify_receipts(swarm, chain.receipts)
+        self.assertEqual(verified[0].evidence, {"items": ["original"]})
 
     def test_tampered_evidence_fails(self):
         receipts = [r.to_dict() for r in self._chain().receipts]
