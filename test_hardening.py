@@ -597,3 +597,107 @@ class RoundTwoAttacks(unittest.TestCase):
         data["scopes"].append("admin")
         self.assertTrue(verify_mandate_signature(signed, KEY))
         self.assertNotIn("admin", signed["scopes"])
+
+
+class LegacyGenesisVerification(unittest.TestCase):
+    """Chains persisted under v1.0.0 (legacy genesis anchor + inclusive
+    expiry window) must keep verifying after the genesis binding was
+    expanded; tampered or foreign legacy chains must still fail."""
+
+    def _swarm(self):
+        manifests = [manifest("scout-1", "research"),
+                     manifest("scribe-1", "draft", budget=70)]
+        return run_compose(
+            manifests=manifests,
+            task_obj=task(required_skills=["research", "draft"],
+                          budget_cents=200))
+
+    @staticmethod
+    def _evidence(agent_id, task_id, **extra):
+        ev = {"agent_id": agent_id, "task_id": task_id, "status": "success"}
+        ev.update(extra)
+        return ev
+
+    def _legacy_chain_dicts(self, swarm):
+        import hashlib
+        from nanite import _canonical_json
+
+        def legacy_genesis(s):
+            payload = {
+                "task_id": s.task_id, "mandate_id": s.mandate_id,
+                "agents": [{"id": a.id, "skill": a.skill,
+                            "verifier": a.verifier,
+                            "budget_cents": a.budget_cents}
+                           for a in s.agents],
+                "total_budget_cents": s.total_budget_cents,
+                "composed_at": s.composed_at, "expires_at": s.expires_at,
+            }
+            return hashlib.sha256(_canonical_json(payload)).hexdigest()
+
+        orig = Swarm.genesis_hash
+        Swarm.genesis_hash = legacy_genesis
+        try:
+            chain = ReceiptChain(swarm)
+            for a in swarm.agents:
+                chain.append(agent_id=a.id, status="success",
+                             evidence=self._evidence(a.id, swarm.task_id),
+                             verifier=a.verifier, completed_at=200)
+            return [r.to_dict() for r in chain.receipts]
+        finally:
+            Swarm.genesis_hash = orig
+
+    def test_legacy_anchored_chain_verifies(self):
+        swarm = self._swarm()
+        self.assertNotEqual(swarm.genesis_hash(),
+                            swarm.legacy_genesis_hash())
+        persisted = self._legacy_chain_dicts(swarm)
+        self.assertEqual(persisted[0]["prev_hash"],
+                         swarm.legacy_genesis_hash())
+        verified = verify_receipts(swarm, persisted)
+        self.assertEqual(len(verified), len(swarm.agents))
+
+    def test_legacy_chain_at_expiry_verifies(self):
+        import hashlib
+        from nanite import _canonical_json
+        swarm = self._swarm()
+        prev = swarm.legacy_genesis_hash()
+        dicts = []
+        for a in swarm.agents:
+            payload = {"agent_id": a.id, "task_id": swarm.task_id,
+                       "status": "success",
+                       "evidence": self._evidence(a.id, swarm.task_id),
+                       "verifier": a.verifier,
+                       "completed_at": swarm.expires_at, "prev_hash": prev}
+            digest = hashlib.sha256(_canonical_json(payload)).hexdigest()
+            dicts.append(dict(payload, hash=digest))
+            prev = digest
+        verify_receipts(swarm, dicts)
+
+    def test_tampered_legacy_chain_rejected(self):
+        swarm = self._swarm()
+        persisted = self._legacy_chain_dicts(swarm)
+        persisted[0]["evidence"] = self._evidence(
+            "scout-1", swarm.task_id, note="forged")
+        with self.assertRaises(ReceiptError):
+            verify_receipts(swarm, persisted)
+
+    def test_legacy_chain_rejected_for_different_swarm(self):
+        swarm = self._swarm()
+        persisted = self._legacy_chain_dicts(swarm)
+        other = run_compose(
+            manifests=[manifest("scout-1", "research"),
+                       manifest("scribe-1", "draft", budget=71)],
+            task_obj=task(required_skills=["research", "draft"],
+                          budget_cents=200))
+        with self.assertRaises(ReceiptError):
+            verify_receipts(other, persisted)
+
+    def test_new_chain_uses_current_genesis(self):
+        swarm = self._swarm()
+        chain = ReceiptChain(swarm)
+        self.assertEqual(chain.head_hash, swarm.genesis_hash())
+        for a in swarm.agents:
+            chain.append(agent_id=a.id, status="success",
+                         evidence=self._evidence(a.id, swarm.task_id),
+                         verifier=a.verifier, completed_at=200)
+        verify_receipts(swarm, [r.to_dict() for r in chain.receipts])

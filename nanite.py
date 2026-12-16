@@ -797,6 +797,22 @@ class Swarm:
         }
         return hashlib.sha256(_canonical_json(payload)).hexdigest()
 
+    def legacy_genesis_hash(self) -> str:
+        """The v1.0.0 chain anchor: per-agent entries bound only id,
+        skill, verifier and budget_cents. Chains persisted under
+        v1.0.0 are anchored here; verify_receipts accepts either
+        anchor (dual-mode) so persisted chains keep verifying. New
+        chains are always anchored at genesis_hash()."""
+        payload = {
+            "task_id": self.task_id, "mandate_id": self.mandate_id,
+            "agents": [{"id": a.id, "skill": a.skill, "verifier": a.verifier,
+                        "budget_cents": a.budget_cents}
+                       for a in self.agents],
+            "total_budget_cents": self.total_budget_cents,
+            "composed_at": self.composed_at, "expires_at": self.expires_at,
+        }
+        return hashlib.sha256(_canonical_json(payload)).hexdigest()
+
     def receipt_skeleton(self) -> dict:
         return {
             "task_id": self.task_id,
@@ -888,7 +904,8 @@ class Receipt:
         )
 
 
-def _validate_receipt_fields(receipt: Receipt, swarm: Swarm) -> None:
+def _validate_receipt_fields(receipt: Receipt, swarm: Swarm,
+                             *, legacy_window: bool = False) -> None:
     agent = next((a for a in swarm.agents if a.id == receipt.agent_id), None)
     if agent is None:
         raise ReceiptError(f"receipt from unknown agent {receipt.agent_id!r}")
@@ -900,9 +917,17 @@ def _validate_receipt_fields(receipt: Receipt, swarm: Swarm) -> None:
         raise ReceiptError(
             f"receipt verifier {receipt.verifier!r} != manifest verifier "
             f"{agent.verifier!r}")
-    if not _is_int(receipt.completed_at) or not (
-        swarm.composed_at <= receipt.completed_at < swarm.expires_at
-    ):
+    # v1.0.0 admitted a receipt landing exactly at expires_at
+    # (inclusive bound); the current rule is exclusive. Legacy-mode
+    # verification of a persisted v1 chain applies the rule the
+    # chain was built under.
+    if legacy_window:
+        in_window = _is_int(receipt.completed_at) and (
+            swarm.composed_at <= receipt.completed_at <= swarm.expires_at)
+    else:
+        in_window = _is_int(receipt.completed_at) and (
+            swarm.composed_at <= receipt.completed_at < swarm.expires_at)
+    if not in_window:
         raise ReceiptError("receipt completed_at outside swarm window")
     if receipt.evidence is None or receipt.evidence == "" or receipt.evidence == {}:
         raise ReceiptError("receipt evidence must be non-empty")
@@ -988,6 +1013,13 @@ def verify_receipts(swarm: Swarm, receipts: Iterable[Mapping[str, Any] | Receipt
 
     Completeness is mandatory: exactly one receipt per agent, chain order
     intact from the swarm genesis hash, no extras, no duplicates.
+
+    Dual-mode genesis: the chain anchor is whichever genesis the first
+    receipt's prev_hash matches — the current genesis_hash() or the
+    v1.0.0 legacy_genesis_hash() — and that single anchor pins the
+    whole chain (no mixing). Legacy-anchored chains are also field-
+    validated under the v1 window rule (inclusive expiry bound), so
+    chains persisted under v1.0.0 keep verifying.
     """
     if isinstance(receipts, (str, bytes, Mapping)):
         raise ReceiptError("receipts must be an iterable of receipt objects")
@@ -1001,9 +1033,11 @@ def verify_receipts(swarm: Swarm, receipts: Iterable[Mapping[str, Any] | Receipt
             f"expected {len(swarm.agents)} receipts, got {len(parsed)}")
     if {r.agent_id for r in parsed} != set(swarm.agent_ids):
         raise ReceiptError("receipt agents do not match swarm roster")
-    prev_hash = swarm.genesis_hash()
+    legacy_anchor = swarm.legacy_genesis_hash()
+    legacy_mode = hmac.compare_digest(parsed[0].prev_hash, legacy_anchor)
+    prev_hash = legacy_anchor if legacy_mode else swarm.genesis_hash()
     for receipt in parsed:
-        _validate_receipt_fields(receipt, swarm)
+        _validate_receipt_fields(receipt, swarm, legacy_window=legacy_mode)
         if receipt.prev_hash != prev_hash:
             raise ReceiptError("receipt chain broken (prev_hash mismatch)")
         digest = hashlib.sha256(_canonical_json(receipt.payload())).hexdigest()
