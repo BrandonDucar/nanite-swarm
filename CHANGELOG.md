@@ -9,12 +9,16 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed (breaking)
 - Swarm expiry is capped by mandate expiry, receipt completion must precede
   expiry, and agent TTL must strictly outlive task completion.
-- Receipt genesis hashes now bind complete manifests. Existing receipt
-  chains must be retained and verified with their original implementation.
+- Receipt genesis hashes now bind complete manifests for new chains.
 
 ### Fixed
 - Single-use replay checks are atomic across threads sharing one cache.
 - Returned receipts no longer expose mutable chain history.
+- Dual-mode receipt verification: `verify_receipts` accepts chains
+  anchored at either the current genesis hash or the v1.0.0 legacy
+  genesis hash (applying the v1 inclusive expiry window to legacy
+  chains), so chains persisted under v1.0.0 verify again instead of
+  requiring their original implementation.
 
 ## [1.0.0] - 2026-12-15
 
